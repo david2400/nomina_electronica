@@ -1,0 +1,16 @@
+[Unit]
+Description=Servicio de nómina electrónica
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=nomina
+WorkingDirectory=/opt/nomina-electronica
+EnvironmentFile=/etc/nomina-electronica/nomina-electronica.env
+ExecStart=/usr/bin/java -jar /opt/nomina-electronica/nomina_electronica.jar --spring.profiles.active=prod
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,5 @@
+# Producción (Ubuntu). Las credenciales llegan por variables de entorno desde el archivo de systemd.
+logging:
+  level:
+    root: INFO
+    com.essenza.nomina_electronica: INFO
