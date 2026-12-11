@@ -20,4 +20,7 @@ public interface RespuestasDian {
      * una sola respuesta por documento; si hay varias y una es 200, cuenta esa.
      */
     Optional<Respuesta> respuesta(int anio, int mes, String empleado);
+
+    /** Respuesta de la nota de eliminación del empleado (código original + "2"). Vacío si no ha respondido. */
+    Optional<Respuesta> respuestaEliminacion(int anio, int mes, String empleado);
 }

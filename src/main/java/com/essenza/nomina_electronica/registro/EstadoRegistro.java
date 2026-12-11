@@ -10,10 +10,19 @@ public enum EstadoRegistro {
     /** Aceptado por la DIAN. Solo se corrige con nota de ajuste. */
     ACEPTADO,
     /** Rechazado por la DIAN; vuelve a revisión y se puede corregir. */
-    RECHAZADO;
+    RECHAZADO,
+    /** Se publicó la nota de eliminación de un documento aceptado; espera respuesta de la DIAN. */
+    ELIMINACION_ENVIADA,
+    /** La DIAN aceptó la nota de eliminación: el documento ya no vale. */
+    ELIMINADO;
 
-    /** Un registro enviado o aceptado ya no se puede modificar. */
+    /** Un registro publicado y vigente en la DIAN (o en camino) ya no se puede modificar. */
     public boolean bloqueado() {
+        return this == ENVIADO || this == ACEPTADO || this == ELIMINACION_ENVIADA || this == ELIMINADO;
+    }
+
+    /** Enviado o aceptado: lo que cambie se manda como nota de ajuste. */
+    public boolean admiteAjuste() {
         return this == ENVIADO || this == ACEPTADO;
     }
 }

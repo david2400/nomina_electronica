@@ -77,6 +77,31 @@ Notas de MySQL 5.7: no hace cumplir los `CHECK` de las migraciones (el código v
 Hibernate avisa al arrancar que 5.7 ya no tiene soporte oficial. Como Hibernate solo valida las
 tablas, no afecta, pero conviene pasar a MySQL 8 cuando se pueda.
 
+## Parametrización (`/api/parametrizacion`, con `X-Api-Key`)
+
+El cálculo ya no tiene listas de conceptos fijas: cada periodo usa las reglas vigentes en
+`parametrizacion_concepto` (a qué sección va cada concepto de NOMINA2, con subtipo y porcentaje cuando
+aplica) y los valores de `parametrizacion_parametro` (prefijo, moneda, lugar, porcentajes de salud y pensión,
+datos de pago). La migración V4 los carga con exactamente las listas del procedimiento, vigentes desde
+2023-01, así que el resultado no cambia. Lo que no tiene regla cae en "otros conceptos" (devengado) u "otras
+deducciones" (deducción); `EXCLUIDO_DE_OTROS` saca un devengado de "otros" sin ponerlo en otra sección. Qué
+se calcula y cómo sigue en el código; aquí solo se decide qué concepto va dónde y desde cuándo.
+
+- `GET /api/parametrizacion?anio=2026&mes=7`: reglas y parámetros vigentes en el periodo.
+- `GET /api/parametrizacion/catalogo`: secciones con sus subtipos y si llevan porcentaje, y los parámetros.
+- `POST /api/parametrizacion/conceptos`: `{"concepto": 5, "destino": "HORA_EXTRA", "subtipo": "5",
+  "porcentaje": 90, "anioDesde": 2026, "mesDesde": 7, "motivo": "...", "autor": "..."}`. Sin `destino`
+  quita la regla desde ese periodo (el concepto pasa a "otros").
+- `POST /api/parametrizacion/parametros`: `{"parametro": "PORCENTAJE_SALUD", "valor": "4", "anioDesde": ...,
+  "mesDesde": ..., "motivo": "...", "autor": "..."}`.
+- `GET /api/parametrizacion/conceptos/{concepto}/historial` y `/parametros/{parametro}/historial`.
+
+Un cambio nunca edita ni borra: cierra la regla anterior el mes previo y agrega la nueva con autor y motivo.
+Si ya hay una regla que empieza en ese mismo periodo, la nueva la corrige y la anterior queda anulada. No se
+puede meter un cambio antes de una regla posterior, ni cambiar nada mientras corre una solicitud. Un cambio
+hacia atrás afecta los meses ya generados la próxima vez que se generen (y si ya se enviaron, irán como nota
+de ajuste).
+
 ## API de solicitudes (la llama PHP con la cabecera `X-Api-Key`)
 
 | Método y ruta | Qué hace |
@@ -114,6 +139,21 @@ en `nel_respuestaenvio`. Con 200 pasan a `ACEPTADO`; con otro código pasan a `R
 respuesta completa queda en una observación (etapa `respuesta_dian`). Sin respuesta siguen `ENVIADO`. Solo
 lee NOMINAEL y devuelve cuántos estaban enviados y cuáles se aceptaron o rechazaron. Cada `ENVIO` también lo
 hace al empezar.
+
+Nota de eliminación: `ELIMINACION` siempre lleva la lista de empleados (la eliminación la aprueba quien la
+pide). Solo elimina documentos `ACEPTADO`: publica, como el procedimiento con `TIPO_NOTA_DOCUMENTO = 2`, el
+documento completo de la última versión enviada con código original + `2`, tipo de documento de la nota y
+`tiponotadocumento = 2`, sin `nel_nominaamodificar`. El registro queda `ELIMINACION_ENVIADA`; con respuesta
+200 pasa a `ELIMINADO` y con otra vuelve a `ACEPTADO` con la respuesta en observaciones. El flag del conector
+se maneja igual que en `ENVIO`. Una `MASIVA` que encuentra un empleado enviado o aceptado sin nómina en el
+periodo lo deja como observación para que se pida la eliminación; un documento eliminado ya no guarda cálculos.
+
+Reenvío de un rechazado: al volver a generar, el registro `RECHAZADO` pasa a `LISTO` (o `CON_OBSERVACIONES`)
+con la versión corregida. El siguiente `ENVIO` borra de NOMINAEL, en una sola transacción, el documento
+rechazado (las tablas `nel_*` y su fila en `nel_respuestaenvio`, que ya quedó en observaciones) y lo vuelve a
+insertar con el mismo código. Si lo rechazado era la nota de ajuste, se reinserta como nota de ajuste. Nunca
+reemplaza un documento sin respuesta o con respuesta 200. Un registro que ya se publicó no se elimina aunque
+el empleado deje de aplicar en el periodo.
 
 Ejemplo del cuerpo para 8 empleados:
 

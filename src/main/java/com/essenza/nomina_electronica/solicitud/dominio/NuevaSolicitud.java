@@ -12,7 +12,7 @@ import com.essenza.nomina_electronica.solicitud.TipoSolicitud;
  * <ul>
  *   <li>año entre 2020 y 2100 y mes entre 1 y 12;</li>
  *   <li>INDIVIDUAL lleva entre 1 y {@value #MAXIMO_EMPLEADOS} empleados; MASIVA no lleva lista;
- *       ENVIO puede llevarla o no (sin lista envía todo lo listo del periodo);</li>
+ *       ENVIO puede llevarla o no (sin lista envía todo lo listo del periodo); ELIMINACION la necesita;</li>
  *   <li>cada código de empleado tiene entre 1 y 20 caracteres; los repetidos se cuentan una vez.</li>
  * </ul>
  */
@@ -36,7 +36,7 @@ public record NuevaSolicitud(int anio, int mes, TipoSolicitud tipo, String solic
             errores.add("El mes debe estar entre 1 y 12.");
         }
         if (tipo == null) {
-            errores.add("El tipo es obligatorio (INDIVIDUAL, MASIVA o ENVIO).");
+            errores.add("El tipo es obligatorio (INDIVIDUAL, MASIVA, ENVIO o ELIMINACION).");
         }
         String quien = solicitante == null ? "" : solicitante.trim();
         if (quien.isEmpty() || quien.length() > LARGO_MAXIMO_SOLICITANTE) {
@@ -56,6 +56,9 @@ public record NuevaSolicitud(int anio, int mes, TipoSolicitud tipo, String solic
         }
         if (tipo == TipoSolicitud.INDIVIDUAL && unicos.isEmpty()) {
             errores.add("Una solicitud INDIVIDUAL necesita al menos un empleado.");
+        }
+        if (tipo == TipoSolicitud.ELIMINACION && unicos.isEmpty()) {
+            errores.add("Una solicitud ELIMINACION necesita la lista de empleados cuyo documento se elimina.");
         }
         if (tipo == TipoSolicitud.MASIVA && !unicos.isEmpty()) {
             errores.add("Una solicitud MASIVA no lleva lista de empleados: procesa todo el periodo.");

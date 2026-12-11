@@ -1,5 +1,7 @@
 package com.essenza.nomina_electronica.calculo.infraestructura.nomina2;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -11,6 +13,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
+import com.essenza.nomina_electronica.parametrizacion.Destino;
+import com.essenza.nomina_electronica.parametrizacion.ParametrizacionInicial;
+import com.essenza.nomina_electronica.parametrizacion.ParametrizacionPeriodo;
+import com.essenza.nomina_electronica.parametrizacion.Parametro;
+import com.essenza.nomina_electronica.parametrizacion.ReglaConcepto;
 import com.essenza.nomina_electronica.BasesDePrueba;
 import com.essenza.nomina_electronica.calculo.ErrorCalculoException;
 import com.essenza.nomina_electronica.calculo.dominio.ArmadorRegistro;
@@ -31,7 +38,7 @@ class CalculadoraNomina2Test {
     static void prepararBase() {
         jdbc = BasesDePrueba.conectar("NOMINA2_TEST");
         BasesDePrueba.prepararNomina2(jdbc);
-        calculadora = new CalculadoraNomina2(jdbc);
+        calculadora = new CalculadoraNomina2(jdbc, new ParametrizacionInicial());
     }
 
     @Test
@@ -142,4 +149,28 @@ class CalculadoraNomina2Test {
         return m;
     }
 
+
+    @Test
+    void lasListasYLosValoresFijosSalenDeLaParametrizacionDelPeriodo() {
+        ParametrizacionInicial inicial = new ParametrizacionInicial();
+        List<ReglaConcepto> reglas = new java.util.ArrayList<>(inicial.reglas().stream()
+                .filter(r -> r.concepto() != 7 && r.concepto() != 2).toList());
+        // Hora extra diurna con otro recargo, y comisiones sin regla: caen en "otros conceptos".
+        reglas.add(new ReglaConcepto(2, Destino.HORA_EXTRA, "1", new java.math.BigDecimal("30")));
+        java.util.Map<Parametro, String> parametros = new java.util.EnumMap<>(
+                inicial.vigente(2026, 11).parametros());
+        parametros.put(Parametro.PORCENTAJE_SALUD, "4.5");
+        parametros.put(Parametro.BANCO, "Bancolombia");
+        CalculadoraNomina2 otra = new CalculadoraNomina2(jdbc,
+                (anio, mes) -> new ParametrizacionPeriodo(anio, mes, reglas, parametros));
+
+        RegistroNomina r = otra.calcular(2026, 11, "101");
+
+        assertThat(r.seccion("nel_her").get(0)).containsEntry("porcentaje", "30").containsEntry("tipoher", "1");
+        assertThat(r.seccion("listacomisiones")).isEmpty();
+        assertThat(r.seccion("nel_otroconcepto")).contains(fila("descripcionconcepto", "Comisiones", "pago", "50000",
+                "tipoconcepto", "1"));
+        assertThat(r.seccion("nel_salud").get(0)).containsEntry("porcentaje", "4.5");
+        assertThat(r.seccion("nel_pago").get(0)).containsEntry("banco", "Bancolombia");
+    }
 }

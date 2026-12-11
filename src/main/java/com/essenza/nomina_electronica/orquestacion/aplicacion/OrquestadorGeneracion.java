@@ -66,6 +66,10 @@ class OrquestadorGeneracion implements ProcesadorSolicitud {
             envio.procesar(solicitud, avance);
             return;
         }
+        if (solicitud.tipo() == TipoSolicitud.ELIMINACION) {
+            envio.eliminar(solicitud, avance);
+            return;
+        }
         CalculadoraNomina calc = calculadora.getIfAvailable();
         if (calc == null) {
             throw new IllegalStateException("Todavía no hay cálculo configurado en el servicio.");
@@ -96,6 +100,12 @@ class OrquestadorGeneracion implements ProcesadorSolicitud {
                 log.info("Solicitud {}: {} registros no enviados ya no aplican y se eliminaron", solicitud.id(),
                         eliminados.size());
             }
+            for (String empleado : registros.publicadosFuera(solicitud.anio(), solicitud.mes(), universo)) {
+                observaciones.registrar(new NuevaObservacion(solicitud.id(), solicitud.anio(), solicitud.mes(), empleado,
+                        "guardado", TipoObservacion.DIFERENCIA_EN_ENVIADO,
+                        "El empleado ya no tiene nómina en el periodo, pero su documento se envió a la DIAN. "
+                                + "Si corresponde, pida una solicitud ELIMINACION con este empleado."));
+            }
         }
     }
 
@@ -125,6 +135,11 @@ class OrquestadorGeneracion implements ProcesadorSolicitud {
             return anotar(s, empleado, "guardado", TipoObservacion.DIFERENCIA_EN_ENVIADO,
                     "El registro ya se envió y cambió. Quedó la versión " + guardado.version()
                             + " para enviarla como nota de ajuste en el próximo ENVIO. Cambios: " + detalle);
+        }
+        if (guardado.accion() == ResultadoGuardado.Accion.ELIMINADO) {
+            return anotar(s, empleado, "guardado", TipoObservacion.DIFERENCIA_EN_ENVIADO,
+                    "El empleado tiene nómina en el periodo, pero su documento se eliminó con nota de eliminación; "
+                            + "el cálculo no se guardó.");
         }
         if (!errores.isEmpty()) {
             return new Resultado(true, String.join(" ", errores));

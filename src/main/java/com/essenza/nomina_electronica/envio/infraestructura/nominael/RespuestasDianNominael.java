@@ -35,6 +35,23 @@ class RespuestasDianNominael implements RespuestasDian {
                                          WHERE cod_nominaamodificar = :original AND cod_numero_nomina = :ajuste)
                             THEN :ajuste ELSE :original END
                 """).param("original", original).param("ajuste", ajuste).query(String.class).single();
+        return leer(codigo);
+    }
+
+    /*
+     * El código de la eliminación (original + "2") también puede ser el original de otro empleado; por eso
+     * se exige que ese documento sea una nota de eliminación (tiponotadocumento = 2).
+     */
+    @Override
+    public Optional<Respuesta> respuestaEliminacion(int anio, int mes, String empleado) {
+        String codigo = String.format("%04d%02d%s", anio, mes, empleado) + PublicadorNominael.ELIMINACION;
+        boolean esEliminacion = nominael.sql("""
+                SELECT COUNT(*) FROM dbo.nel_cabezadocumento WHERE cod_numero_nomina = :codigo AND tiponotadocumento = 2
+                """).param("codigo", codigo).query(Integer.class).single() > 0;
+        return esEliminacion ? leer(codigo) : Optional.empty();
+    }
+
+    private Optional<Respuesta> leer(String codigo) {
         List<Map<String, Object>> filas = nominael.sql("""
                 SELECT TOP (1) * FROM dbo.nel_respuestaenvio
                 WHERE cod_numero_nomina = :codigo

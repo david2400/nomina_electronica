@@ -31,6 +31,7 @@ import com.essenza.nomina_electronica.validacion.RevisionRegistros;
  *   <li>Revisa las respuestas de la DIAN: 200 pasa a ACEPTADO; otro código, a RECHAZADO con observación.</li>
  *   <li>Publica en NOMINAEL cada registro LISTO, completo o nada, y lo marca ENVIADO. Si el documento ya
  *       estaba igual (un envío anterior que se cortó), solo lo marca; si estaba distinto, no lo toca y lo anota.</li>
+ *   <li>Los rechazados por la DIAN que se volvieron a generar reemplazan su documento en NOMINAEL (mismo código).</li>
  *   <li>Los registros ya enviados que cambiaron van como nota de ajuste de reemplazo, si la DIAN ya aceptó
  *       el documento anterior.</li>
  *   <li>Al final, si publicó algo, activa el conector (flag en 1) para que la tarea programada envíe a Dispapeles.</li>
@@ -97,6 +98,74 @@ class OrquestadorEnvio {
         }
     }
 
+    /**
+     * Solicitud de ELIMINACION: publica la nota de eliminación de cada empleado de la lista. Solo de registros
+     * ACEPTADO; el flag del conector se maneja igual que en ENVIO.
+     */
+    void eliminar(SolicitudEnProceso solicitud, AvanceSolicitud avance) {
+        avance.cambiarEtapa(solicitud.id(), "Apagando el conector de Dispapeles");
+        conector.apagar();
+        avance.cambiarEtapa(solicitud.id(), "Revisando respuestas de la DIAN");
+        respuestas.actualizar(solicitud.anio(), solicitud.mes(), solicitud.id());
+
+        int total = solicitud.empleados().size();
+        int hechos = total - solicitud.empleadosPendientes().size();
+        int publicados = 0;
+        for (String empleado : solicitud.empleadosPendientes()) {
+            hechos++;
+            avance.cambiarEtapa(solicitud.id(), "Eliminando " + hechos + " de " + total);
+            Resultado r = eliminarEmpleado(solicitud, empleado);
+            if (r.publicado()) {
+                publicados++;
+            }
+            avance.empleadoTerminado(solicitud.id(), empleado, r.conErrores(), r.mensaje());
+        }
+
+        if (publicados > 0 || solicitud.retomada()) {
+            avance.cambiarEtapa(solicitud.id(), "Activando el conector de Dispapeles");
+            conector.activar();
+            log.info("Solicitud {}: {} notas de eliminación publicadas en NOMINAEL; conector de Dispapeles activado",
+                    solicitud.id(), publicados);
+        }
+    }
+
+    private Resultado eliminarEmpleado(SolicitudEnProceso s, String empleado) {
+        Optional<RegistroVigente> vigente = registros.vigente(s.anio(), s.mes(), empleado);
+        if (vigente.isEmpty()) {
+            return anotar(s, empleado, "El empleado no tiene registro en el periodo; no hay documento que eliminar.");
+        }
+        RegistroVigente r = vigente.get();
+        if (r.estado() == EstadoRegistro.ELIMINACION_ENVIADA || r.estado() == EstadoRegistro.ELIMINADO) {
+            return new Resultado(false, false, "La nota de eliminación ya se había enviado.");
+        }
+        if (r.estado() != EstadoRegistro.ACEPTADO) {
+            return anotar(s, empleado, "Solo se elimina un documento aceptado por la DIAN; el registro está "
+                    + r.estado() + ".");
+        }
+        Optional<com.essenza.nomina_electronica.registro.RegistroNomina> enviado = registros.enviado(s.anio(), s.mes(), empleado);
+        if (enviado.isEmpty()) {
+            return anotar(s, empleado, "No se encontró la versión enviada del registro.");
+        }
+        Publicacion p;
+        try {
+            p = publicacion.publicarEliminacion(enviado.get());
+        } catch (DataAccessException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            log.error("No se pudo publicar la nota de eliminación del empleado {} en la solicitud {}", empleado, s.id(), e);
+            return anotar(s, empleado, "No se pudo publicar la nota de eliminación: " + e.getMessage());
+        }
+        if (p.resultado() == PublicacionNominael.Resultado.YA_ESTABA_DIFERENTE) {
+            return anotar(s, empleado, "En NOMINAEL ya hay un documento con el código de la nota de eliminación y es "
+                    + "distinto; no se tocó. Diferencias: "
+                    + p.diferencias().entrySet().stream().map(Map.Entry::toString).collect(Collectors.joining(" | ")));
+        }
+        if (!registros.marcarEliminacionEnviada(r.id())) {
+            return anotar(s, empleado, "Se publicó la nota de eliminación, pero el registro cambió mientras se enviaba; revisarlo.");
+        }
+        return new Resultado(true, false, "Nota de eliminación publicada.");
+    }
+
     private Resultado enviar(SolicitudEnProceso s, String empleado) {
         Optional<RegistroVigente> vigente = registros.vigente(s.anio(), s.mes(), empleado);
         if (vigente.isEmpty()) {
@@ -111,6 +180,9 @@ class OrquestadorEnvio {
         }
         if (r.estado() != EstadoRegistro.LISTO) {
             return anotar(s, empleado, "El registro está " + r.estado() + "; solo se envían registros LISTO.");
+        }
+        if (r.versionEnviada() != null) {
+            return reenviarRechazado(s, empleado, r);
         }
         Publicacion p;
         try {
@@ -132,6 +204,35 @@ class OrquestadorEnvio {
         }
         return new Resultado(true, false, p.resultado() == PublicacionNominael.Resultado.YA_ESTABA_IGUAL
                 ? "Ya estaba en NOMINAEL igual; quedó marcado como enviado." : null);
+    }
+
+    /** Un registro que la DIAN rechazó y se volvió a generar: reemplaza el documento en NOMINAEL con el mismo código. */
+    private Resultado reenviarRechazado(SolicitudEnProceso s, String empleado, RegistroVigente r) {
+        Publicacion p;
+        try {
+            p = publicacion.reemplazarRechazado(r.contenido());
+        } catch (DataAccessException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            log.error("No se pudo reenviar el rechazado del empleado {} en la solicitud {}", empleado, s.id(), e);
+            return anotar(s, empleado, "No se pudo reenviar el documento rechazado: " + e.getMessage());
+        }
+        switch (p.resultado()) {
+            case NO_ESTA_RECHAZADO -> {
+                return anotar(s, empleado, "El registro ya se había enviado y el documento en NOMINAEL no tiene "
+                        + "respuesta de rechazo (sin respuesta o aceptado); no se reemplazó.");
+            }
+            case SIN_RESPUESTA_ACEPTADA -> {
+                return anotar(s, empleado, "No se pudo reenviar la nota de ajuste rechazada: el documento original "
+                        + "no tiene respuesta 200 con CUNE.");
+            }
+            default -> {
+            }
+        }
+        if (!registros.marcarEnviado(r.id(), r.version())) {
+            return anotar(s, empleado, "Se reemplazó en NOMINAEL, pero el registro cambió mientras se enviaba; revisarlo.");
+        }
+        return new Resultado(true, false, "Reenviado después del rechazo de la DIAN, con la versión " + r.version() + ".");
     }
 
     /** Nota de ajuste de reemplazo con la versión vigente de un registro ya enviado. */

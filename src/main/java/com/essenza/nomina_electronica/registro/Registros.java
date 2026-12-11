@@ -22,6 +22,9 @@ public interface Registros {
      */
     Collection<String> eliminarNoEnviadosFuera(int anio, int mes, Collection<String> vigentes);
 
+    /** Empleados del periodo que no están en {@code vigentes} y cuyo documento está ENVIADO o ACEPTADO. */
+    List<String> publicadosFuera(int anio, int mes, Collection<String> vigentes);
+
     Optional<RegistroVigente> vigente(int anio, int mes, String empleado);
 
     /** Empleados del periodo con registro LISTO para enviar, en orden de código. */
@@ -45,6 +48,18 @@ public interface Registros {
     /** Pasa un registro ENVIADO a RECHAZADO (la DIAN respondió con otro código). */
     boolean marcarRechazado(long registroId);
 
+    /** Contenido de la última versión publicada en NOMINAEL; vacío si nunca se envió. */
+    Optional<RegistroNomina> enviado(int anio, int mes, String empleado);
+
+    /** Registra que se publicó la nota de eliminación: pasa de ACEPTADO a ELIMINACION_ENVIADA. */
+    boolean marcarEliminacionEnviada(long registroId);
+
+    /** Resultado de la DIAN sobre la nota de eliminación: aceptada → ELIMINADO; rechazada → vuelve a ACEPTADO. */
+    boolean marcarEliminacion(long registroId, boolean aceptada);
+
+    /** Registros del periodo en estado ELIMINACION_ENVIADA, en orden de código. */
+    List<Enviado> eliminacionesDelPeriodo(int anio, int mes);
+
     /** Registros del periodo en estado ENVIADO (esperando respuesta de la DIAN), en orden de código. */
     List<Enviado> enviadosDelPeriodo(int anio, int mes);
 
@@ -59,7 +74,7 @@ public interface Registros {
 
         /** Ya se envió y la versión vigente es otra: hay que enviar una nota de ajuste. */
         public boolean requiereAjuste() {
-            return estado.bloqueado() && versionEnviada != null && versionEnviada != version;
+            return estado.admiteAjuste() && versionEnviada != null && versionEnviada != version;
         }
     }
 }

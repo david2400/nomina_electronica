@@ -18,7 +18,9 @@ public record ResultadoGuardado(Accion accion, int version, Map<String, String> 
          * Cambió, pero ya se envió: lo enviado no se toca. La versión nueva queda guardada como
          * vigente para enviarla como nota de ajuste (reemplazo) en el próximo ENVIO.
          */
-        AJUSTE_PENDIENTE
+        AJUSTE_PENDIENTE,
+        /** Su documento se eliminó o se está eliminando con nota de eliminación: el cálculo no se guarda. */
+        ELIMINADO
     }
 
     public ResultadoGuardado {

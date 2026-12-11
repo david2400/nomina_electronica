@@ -12,6 +12,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.essenza.nomina_electronica.solicitud.SolicitudesEnCurso;
 import com.essenza.nomina_electronica.solicitud.dominio.EmpleadoSolicitud;
 import com.essenza.nomina_electronica.solicitud.dominio.NuevaSolicitud;
 import com.essenza.nomina_electronica.solicitud.dominio.Solicitud;
@@ -19,7 +20,7 @@ import com.essenza.nomina_electronica.solicitud.infraestructura.SolicitudReposit
 
 /** Crear y consultar solicitudes. Lo usa la API que llama PHP. */
 @Service
-public class ServicioSolicitudes {
+public class ServicioSolicitudes implements SolicitudesEnCurso {
 
     private static final Logger log = LoggerFactory.getLogger(ServicioSolicitudes.class);
 
@@ -66,6 +67,11 @@ public class ServicioSolicitudes {
 
     public Optional<Solicitud> activa() {
         return repositorio.activa();
+    }
+
+    @Override
+    public boolean hayActiva() {
+        return repositorio.activa().isPresent();
     }
 
     public List<Solicitud> recientes(int limite) {

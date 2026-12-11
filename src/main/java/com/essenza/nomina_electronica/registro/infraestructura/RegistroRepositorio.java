@@ -145,15 +145,34 @@ public class RegistroRepositorio {
                 .param("id", registroId).param("ahora", ahora).update() == 1;
     }
 
+    public Optional<String> contenidoEnviado(int anio, int mes, String empleado) {
+        return jdbc.sql("""
+                SELECT v.contenido FROM registro r
+                JOIN registro_version v ON v.registro_id = r.id AND v.version = r.version_enviada
+                WHERE r.anio = :anio AND r.mes = :mes AND r.empleado = :empleado
+                """).param("anio", anio).param("mes", mes).param("empleado", empleado).query(String.class).optional();
+    }
+
+    public boolean cambiarEstado(long registroId, String desde, String hacia, LocalDateTime ahora) {
+        return jdbc.sql("UPDATE registro SET estado = :hacia, fecha_actualizacion = :ahora WHERE id = :id AND estado = :desde")
+                .param("id", registroId).param("desde", desde).param("hacia", hacia).param("ahora", ahora).update() == 1;
+    }
+
+    public List<Registros.Enviado> eliminacionesDelPeriodo(int anio, int mes) {
+        return jdbc.sql("SELECT id, empleado FROM registro WHERE anio = :anio AND mes = :mes AND estado = 'ELIMINACION_ENVIADA' ORDER BY empleado")
+                .param("anio", anio).param("mes", mes)
+                .query((rs, n) -> new Registros.Enviado(rs.getLong("id"), rs.getString("empleado"))).list();
+    }
+
     public List<Registros.Enviado> enviadosDelPeriodo(int anio, int mes) {
         return jdbc.sql("SELECT id, empleado FROM registro WHERE anio = :anio AND mes = :mes AND estado = 'ENVIADO' ORDER BY empleado")
                 .param("anio", anio).param("mes", mes)
                 .query((rs, n) -> new Registros.Enviado(rs.getLong("id"), rs.getString("empleado"))).list();
     }
 
-    /** Elimina un registro y sus versiones solo si no está enviado ni aceptado. */
+    /** Elimina un registro y sus versiones solo si nunca se publicó en NOMINAEL. */
     public boolean eliminarSiNoEnviado(long registroId) {
-        return jdbc.sql("DELETE FROM registro WHERE id = :id AND estado NOT IN ('ENVIADO', 'ACEPTADO')")
+        return jdbc.sql("DELETE FROM registro WHERE id = :id AND estado IN ('LISTO', 'CON_OBSERVACIONES') AND version_enviada IS NULL")
                 .param("id", registroId).update() == 1;
     }
 }

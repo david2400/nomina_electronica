@@ -14,6 +14,11 @@ import org.springframework.stereotype.Component;
 import com.essenza.nomina_electronica.calculo.CalculadoraNomina;
 import com.essenza.nomina_electronica.calculo.ErrorCalculoException;
 import com.essenza.nomina_electronica.calculo.dominio.ArmadorRegistro;
+import com.essenza.nomina_electronica.parametrizacion.Destino;
+import com.essenza.nomina_electronica.parametrizacion.Parametrizacion;
+import com.essenza.nomina_electronica.parametrizacion.ParametrizacionPeriodo;
+import com.essenza.nomina_electronica.parametrizacion.Parametro;
+import com.essenza.nomina_electronica.parametrizacion.ReglaConcepto;
 import com.essenza.nomina_electronica.registro.RegistroNomina;
 
 /**
@@ -22,6 +27,10 @@ import com.essenza.nomina_electronica.registro.RegistroNomina;
  * empleado, y su resultado es una sección del registro con los nombres de columna de NOMINAEL.
  * Usa las funciones que ya existen en NOMINA2 (FC_ULT_CONTRATO_POR_ID y FC_CAUSACION_FUNCIONARIO)
  * para dar exactamente lo mismo que el procedimiento.
+ * <p>
+ * Las listas de conceptos y los valores fijos (moneda, prefijo, lugar, porcentajes de salud y pensión,
+ * datos de pago) vienen de la parametrización vigente en el periodo; la carga inicial reproduce las
+ * listas del procedimiento. Lo que no está parametrizado cae en "otros conceptos" u "otras deducciones".
  * <p>
  * Solo calcula periodos desde enero de 2023: antes de eso el procedimiento usaba otras reglas
  * para vacaciones, cesantías y primas, y esos meses ya están enviados.
@@ -46,10 +55,15 @@ class CalculadoraNomina2 implements CalculadoraNomina {
             INNER JOIN dbo.Concepto c ON p.AbreviadoConcepto = c.Id
             WHERE p.Anio = :anio AND p.Mes = :mes AND p.PorcenAplica <> 0 AND p.AbreviadoConcepto <> 1""";
 
-    private final JdbcClient nomina2;
+    /** Para listas vacías: SQL Server no admite IN () y ningún concepto tiene Id negativo. */
+    private static final List<Integer> NINGUNO = List.of(-1);
 
-    CalculadoraNomina2(@Qualifier(Nomina2DataSourceConfig.NOMINA2) JdbcClient nomina2) {
+    private final JdbcClient nomina2;
+    private final Parametrizacion parametrizacion;
+
+    CalculadoraNomina2(@Qualifier(Nomina2DataSourceConfig.NOMINA2) JdbcClient nomina2, Parametrizacion parametrizacion) {
         this.nomina2 = nomina2;
+        this.parametrizacion = parametrizacion;
     }
 
     @Override
@@ -76,7 +90,8 @@ class CalculadoraNomina2 implements CalculadoraNomina {
             throw new ErrorCalculoException("El código de empleado " + empleado + " no es un número.");
         }
         int idEmpleado = Integer.parseInt(empleado);
-        Map<String, Object> p = Map.of("anio", anio, "mes", mes, "emp", idEmpleado);
+        ParametrizacionPeriodo par = parametrizacion.vigente(anio, mes);
+        Map<String, Object> p = parametros(par, anio, mes, idEmpleado);
         Contrato contrato = contrato(p)
                 .orElseThrow(() -> new ErrorCalculoException(
                         "El empleado " + empleado + " no tiene nómina activa con contrato vigente en el periodo."));
@@ -89,10 +104,11 @@ class CalculadoraNomina2 implements CalculadoraNomina {
 
         r.agregar("nel_informaciongeneral", fila("cod_numero_nomina", codigo,
                 "periodonomina", contrato.frecuenciaPago() != null && contrato.frecuenciaPago() == 1 ? 4 : 5,
-                "tipomoneda", "COP"));
-        r.agregar("nel_numerosecuenciaxml", fila("cod_numero_nomina", codigo, "prefijo", "CQN"));
-        r.agregar("nel_lugargeneracionxml", fila("cod_numero_nomina", codigo, "pais", "CO",
-                "departamentoestado", "63", "municipiociudad", "63001", "idioma", "es"));
+                "tipomoneda", par.parametro(Parametro.MONEDA)));
+        r.agregar("nel_numerosecuenciaxml", fila("cod_numero_nomina", codigo, "prefijo", par.parametro(Parametro.PREFIJO)));
+        r.agregar("nel_lugargeneracionxml", fila("cod_numero_nomina", codigo, "pais", par.parametro(Parametro.PAIS),
+                "departamentoestado", par.parametro(Parametro.DEPARTAMENTO),
+                "municipiociudad", par.parametro(Parametro.MUNICIPIO), "idioma", par.parametro(Parametro.IDIOMA)));
         conCodigo(r, codigo, "nel_periodo", filas(PERIODO, pc));
         conCodigo(r, codigo, "listafechapago", filas(FECHAS_PAGO, p));
         conCodigo(r, codigo, "nel_pago", filas(PAGO, p));
@@ -106,7 +122,9 @@ class CalculadoraNomina2 implements CalculadoraNomina {
         List<Map<String, Object>> basico = filas(BASICO, pc);
         r.agregarTodas("nel_basico", basico.isEmpty() ? List.of(fila("diastrabajados", 0, "sueldotrabajado", 0)) : basico);
         r.agregarTodas("listacomisiones", filas(COMISIONES, p));
-        r.agregarTodas("nel_her", filas(HORAS_EXTRA, p));
+        r.agregarTodas("nel_her", filas(HORAS_EXTRA
+                .replace("{PORCENTAJE}", casoPorConcepto(par.reglas(Destino.HORA_EXTRA), true))
+                .replace("{TIPOHER}", casoPorConcepto(par.reglas(Destino.HORA_EXTRA), false)), p));
         r.agregarTodas("nel_otroconcepto", filas(OTROS_CONCEPTOS, p));
         BigDecimal causacionVacaciones = causacion(p, "VAC");
         if (causacionVacaciones != null && causacionVacaciones.signum() > 0) {
@@ -135,6 +153,83 @@ class CalculadoraNomina2 implements CalculadoraNomina {
     }
 
     record Contrato(int id, int consec, Integer frecuenciaPago) {
+    }
+
+    /** Parámetros de las consultas: el periodo, el empleado, las listas de conceptos y los valores fijos. */
+    private static Map<String, Object> parametros(ParametrizacionPeriodo par, int anio, int mes, int idEmpleado) {
+        Map<String, Object> p = new HashMap<>();
+        p.put("anio", anio);
+        p.put("mes", mes);
+        p.put("emp", idEmpleado);
+        p.put("apoyo", lista(par.conceptos(Destino.APOYO_SOSTENIMIENTO)));
+        p.put("indemnizacion", lista(par.conceptos(Destino.INDEMNIZACION)));
+        p.put("incapacidad", lista(par.conceptos(Destino.INCAPACIDAD)));
+        p.put("incapacidad2", lista(par.conceptos(Destino.INCAPACIDAD, "2")));
+        p.put("incapacidad3", lista(par.conceptos(Destino.INCAPACIDAD, "3")));
+        p.put("bonificacion", lista(par.conceptos(Destino.BONIFICACION)));
+        p.put("transporte", lista(par.conceptos(Destino.TRANSPORTE)));
+        p.put("basico", lista(par.conceptos(Destino.BASICO)));
+        p.put("comision", lista(par.conceptos(Destino.COMISION)));
+        p.put("auxilio", lista(par.conceptos(Destino.AUXILIO)));
+        p.put("licencia", lista(par.conceptos(Destino.LICENCIA)));
+        for (String sub : Destino.LICENCIA.subtipos()) {
+            p.put("licencia" + sub, lista(par.conceptos(Destino.LICENCIA, sub)));
+        }
+        // Fuera de "otros conceptos": todo devengado parametrizado menos las horas extra, que las saca la
+        // programación del mes (como en el procedimiento).
+        p.put("fueraDeOtros", lista(par.reglas().stream()
+                .filter(r -> r.destino().devengado() && r.destino() != Destino.HORA_EXTRA)
+                .map(ReglaConcepto::concepto).toList()));
+        for (String sub : Destino.DEDUCCION.subtipos()) {
+            p.put("deduccion_" + sub, lista(par.conceptos(Destino.DEDUCCION, sub)));
+        }
+        p.put("pension", lista(par.conceptos(Destino.PENSION)));
+        p.put("salud", lista(par.conceptos(Destino.SALUD)));
+        p.put("libranza", lista(par.conceptos(Destino.LIBRANZA)));
+        p.put("terceros", lista(par.conceptos(Destino.PAGO_TERCEROS)));
+        p.put("solidaridad", lista(par.conceptos(Destino.FONDO_SOLIDARIDAD)));
+        p.put("subsistencia", lista(par.conceptos(Destino.FONDO_SUBSISTENCIA)));
+        p.put("fueraDeOtrasDeducciones", lista(par.reglas().stream()
+                .filter(r -> !r.destino().devengado()).map(ReglaConcepto::concepto).toList()));
+        p.put("porcentajeSalud", numero(par, Parametro.PORCENTAJE_SALUD));
+        p.put("porcentajePension", numero(par, Parametro.PORCENTAJE_PENSION));
+        p.put("pais", par.parametro(Parametro.PAIS));
+        p.put("formaPago", numero(par, Parametro.FORMA_PAGO));
+        p.put("metodoPago", numero(par, Parametro.METODO_PAGO));
+        p.put("metodoPago3", numero(par, Parametro.METODO_PAGO_TIPO_EMPLEADO_3));
+        p.put("tipoCuenta", par.parametro(Parametro.TIPO_CUENTA));
+        p.put("banco", par.parametro(Parametro.BANCO));
+        return p;
+    }
+
+    private static List<Integer> lista(List<Integer> conceptos) {
+        return conceptos.isEmpty() ? NINGUNO : conceptos;
+    }
+
+    private static BigDecimal numero(ParametrizacionPeriodo par, Parametro parametro) {
+        String valor = par.parametro(parametro);
+        try {
+            return new BigDecimal(valor.trim());
+        } catch (NumberFormatException e) {
+            throw new ErrorCalculoException("El parámetro " + parametro + " debe ser un número y vale '" + valor + "'.");
+        }
+    }
+
+    /**
+     * CASE nm.IdConcepto WHEN ... de las horas extra: el porcentaje o el tipoher de cada concepto. Los valores
+     * salen de la parametrización ya validados (enteros y decimales), así que van como literales.
+     */
+    private static String casoPorConcepto(List<ReglaConcepto> reglas, boolean porcentaje) {
+        if (reglas.isEmpty()) {
+            return "NULL";
+        }
+        StringBuilder caso = new StringBuilder("CASE nm.IdConcepto");
+        for (ReglaConcepto r : reglas) {
+            String valor = porcentaje ? r.porcentaje().stripTrailingZeros().toPlainString()
+                    : String.valueOf(Integer.parseInt(r.subtipo()));
+            caso.append(" WHEN ").append(r.concepto()).append(" THEN ").append(valor);
+        }
+        return caso.append(" END").toString();
     }
 
     /**
@@ -223,9 +318,9 @@ class CalculadoraNomina2 implements CalculadoraNomina {
             """;
 
     private static final String PAGO = """
-            SELECT 1 AS forma, CASE e.TipoEmpleado WHEN 3 THEN 98 ELSE 31 END AS metodo,
-                   CASE e.TipoEmpleado WHEN 3 THEN NULL ELSE 'Ahorros' END AS tipocuenta,
-                   CASE e.TipoEmpleado WHEN 3 THEN NULL ELSE 'Davivienda' END AS banco,
+            SELECT :formaPago AS forma, CASE e.TipoEmpleado WHEN 3 THEN :metodoPago3 ELSE :metodoPago END AS metodo,
+                   CASE e.TipoEmpleado WHEN 3 THEN NULL ELSE :tipoCuenta END AS tipocuenta,
+                   CASE e.TipoEmpleado WHEN 3 THEN NULL ELSE :banco END AS banco,
                    e.CuentaAhorros AS numerocuenta
             FROM dbo.Empleados e WHERE e.Id = :emp
             """;
@@ -241,7 +336,7 @@ class CalculadoraNomina2 implements CalculadoraNomina {
                    CASE WHEN e.Ape2 = '' THEN '.' ELSE ISNULL(e.Ape2, '.') END AS segundoapellido,
                    e.Nom1 AS primernombre,
                    e.Nom2 AS otrosnombres,
-                   'CO' AS lugartrabajopais,
+                   :pais AS lugartrabajopais,
                    e.IdDptoLabora AS lugartrabajodepartamentoestado,
                    e.IdDptoLabora + '' + e.IdCiudadLabora AS lugartrabajomunicipiociudad,
                    e.Barrio + ' ' + e.DirResidencia AS lugartrabajodireccion,
@@ -258,10 +353,10 @@ class CalculadoraNomina2 implements CalculadoraNomina {
     private static final String DEVENGADOS = """
             SELECT 0 AS dotacion,
                    ISNULL((SELECT SUM(ISNULL(nm.ValorDevengado, 0)) FROM dbo.Nomina nm
-                           WHERE %1$s AND nm.IdConcepto = 120), 0) AS apoyosost,
+                           WHERE %1$s AND nm.IdConcepto IN (:apoyo)), 0) AS apoyosost,
                    0 AS teletrabajo, 0 AS bonifretiro,
                    ISNULL((SELECT SUM(ISNULL(nm.ValorDevengado, 0)) FROM dbo.Nomina nm
-                           WHERE %1$s AND nm.IdConcepto IN (81, 222, 234)), 0) AS indemnizacion,
+                           WHERE %1$s AND nm.IdConcepto IN (:indemnizacion)), 0) AS indemnizacion,
                    0 AS reintegro
             """.formatted(NOMINA_DEL_EMPLEADO);
 
@@ -270,11 +365,11 @@ class CalculadoraNomina2 implements CalculadoraNomina {
                    CASE WHEN YEAR(nv.FecFinICReal) = nm.Anio AND MONTH(nv.FecFinICReal) = nm.Mes THEN nv.FecFinICReal END AS fechafin,
                    SUM(ISNULL(nm.Cantidad, 0)) AS cantidad,
                    SUM(nm.ValorDevengado) AS pago,
-                   CASE WHEN nm.IdConcepto = 155 THEN 3 ELSE 1 END AS tipo
+                   CASE WHEN nm.IdConcepto IN (:incapacidad3) THEN 3 WHEN nm.IdConcepto IN (:incapacidad2) THEN 2 ELSE 1 END AS tipo
             FROM dbo.Nomina nm
             INNER JOIN dbo.Novedades nv ON nm.IdNovedad = nv.Id
             WHERE %s AND nm.IdNovedad IS NOT NULL
-              AND nm.IdConcepto IN (SELECT c.Id FROM dbo.Concepto c WHERE c.TipoConcepto = 'IC' OR nm.IdConcepto = 155)
+              AND nm.IdConcepto IN (SELECT c.Id FROM dbo.Concepto c WHERE c.TipoConcepto = 'IC' OR nm.IdConcepto IN (:incapacidad))
             GROUP BY nv.FecIniICReal, nv.FecFinICReal, nm.IdNovedad, nm.Anio, nm.Mes, nm.IdConcepto
             """.formatted(NOMINA_DEL_EMPLEADO);
 
@@ -283,7 +378,7 @@ class CalculadoraNomina2 implements CalculadoraNomina {
                    CASE WHEN c.ConstituyeSalario = 'S' THEN 1 ELSE 2 END AS tipobonificacion
             FROM dbo.Nomina nm
             INNER JOIN dbo.Concepto c ON nm.IdConcepto = c.Id
-            WHERE %s AND nm.IdConcepto IN (39, 94, 95, 96, 100, 101, 108, 211, 253)
+            WHERE %s AND nm.IdConcepto IN (:bonificacion)
             GROUP BY c.ConstituyeSalario
             """.formatted(NOMINA_DEL_EMPLEADO);
 
@@ -292,7 +387,7 @@ class CalculadoraNomina2 implements CalculadoraNomina {
                    NULL AS viaticomanutalojs, NULL AS viaticomanutalojns
             FROM dbo.Nomina nm
             INNER JOIN dbo.Concepto c ON nm.IdConcepto = c.Id
-            WHERE %s AND nm.IdConcepto IN (12)
+            WHERE %s AND nm.IdConcepto IN (:transporte)
             GROUP BY nm.IdConcepto
             """.formatted(NOMINA_DEL_EMPLEADO);
 
@@ -301,7 +396,7 @@ class CalculadoraNomina2 implements CalculadoraNomina {
             FROM dbo.Nomina nm
             INNER JOIN dbo.Concepto c ON nm.IdConcepto = c.Id
             INNER JOIN dbo.Contratos co ON co.Consec = :consec
-            WHERE %s AND nm.IdConcepto IN (1)
+            WHERE %s AND nm.IdConcepto IN (:basico)
             GROUP BY co.IdTipoContrato
             """.formatted(NOMINA_DEL_EMPLEADO);
 
@@ -309,7 +404,7 @@ class CalculadoraNomina2 implements CalculadoraNomina {
             SELECT SUM(ISNULL(nm.ValorDevengado, 0)) AS comision
             FROM dbo.Nomina nm
             INNER JOIN dbo.Concepto c ON nm.IdConcepto = c.Id
-            WHERE %s AND nm.IdConcepto IN (7, 102, 113)
+            WHERE %s AND nm.IdConcepto IN (:comision)
             HAVING COUNT(*) > 0
             """.formatted(NOMINA_DEL_EMPLEADO);
 
@@ -317,10 +412,8 @@ class CalculadoraNomina2 implements CalculadoraNomina {
             WITH sup AS (%s)
             SELECT NULL AS horainicio, NULL AS horafin,
                    SUM(ISNULL(nm.HoraBaseLiq, 0)) AS cantidad,
-                   CASE nm.IdConcepto WHEN 2 THEN 25 WHEN 4 THEN 75 WHEN 5 THEN 80 WHEN 6 THEN 35
-                                      WHEN 8 THEN 105 WHEN 9 THEN 155 WHEN 11 THEN 115 WHEN 260 THEN 90 END AS porcentaje,
-                   CASE nm.IdConcepto WHEN 2 THEN 1 WHEN 4 THEN 2 WHEN 5 THEN 5 WHEN 6 THEN 3
-                                      WHEN 8 THEN 4 WHEN 9 THEN 6 WHEN 11 THEN 7 WHEN 260 THEN 5 END AS tipoher,
+                   {PORCENTAJE} AS porcentaje,
+                   {TIPOHER} AS tipoher,
                    SUM(ISNULL(nm.ValorDevengado, 0)) AS pago
             FROM dbo.Nomina nm
             INNER JOIN sup t ON nm.IdConcepto = t.AbreviadoConcepto
@@ -335,10 +428,8 @@ class CalculadoraNomina2 implements CalculadoraNomina {
             INNER JOIN dbo.Concepto c ON nm.IdConcepto = c.Id
             WHERE %s AND nm.ValorDevengado > 0
               AND nm.IdConcepto NOT IN (SELECT s.AbreviadoConcepto FROM (%s) s)
-              AND nm.IdConcepto NOT IN (81, 222, 234)
-              AND nm.IdConcepto NOT IN (SELECT ic.Id FROM dbo.Concepto ic WHERE ic.TipoConcepto = 'IC' OR nm.IdConcepto = 155)
-              AND nm.IdConcepto NOT IN (15, 127, 39, 94, 95, 96, 100, 101, 108, 211, 253, 12, 1, 7, 102, 113,
-                                        32, 37, 31, 79, 80, 85, 116, 208, 152, 153, 157, 120)
+              AND nm.IdConcepto NOT IN (SELECT ic.Id FROM dbo.Concepto ic WHERE ic.TipoConcepto = 'IC' OR nm.IdConcepto IN (:incapacidad))
+              AND nm.IdConcepto NOT IN (:fueraDeOtros)
             GROUP BY nm.IdConcepto, c.Nombre, c.ConstituyeSalario
             """.formatted(NOMINA_DEL_EMPLEADO, CONCEPTOS_SUPLEMENTARIOS);
 
@@ -346,16 +437,17 @@ class CalculadoraNomina2 implements CalculadoraNomina {
             SELECT SUM(nm.ValorDevengado) AS pago, CASE WHEN c.ConstituyeSalario = 'S' THEN 1 ELSE 2 END AS tipoauxilio
             FROM dbo.Nomina nm
             INNER JOIN dbo.Concepto c ON nm.IdConcepto = c.Id
-            WHERE %s AND nm.ValorDevengado > 0 AND nm.IdConcepto IN (79, 80, 85, 116, 208)
+            WHERE %s AND nm.ValorDevengado > 0 AND nm.IdConcepto IN (:auxilio)
             GROUP BY nm.IdConcepto, c.Nombre, c.ConstituyeSalario
             """.formatted(NOMINA_DEL_EMPLEADO);
 
     private static final String LICENCIAS = """
             SELECT NULL AS fechainicio, NULL AS fechafin, SUM(nm.Cantidad) AS cantidad, SUM(nm.ValorDevengado) AS pago,
-                   CASE nm.IdConcepto WHEN 152 THEN 1 WHEN 153 THEN 2 WHEN 157 THEN 3 END AS tipolicencia
+                   CASE WHEN nm.IdConcepto IN (:licencia1) THEN 1 WHEN nm.IdConcepto IN (:licencia2) THEN 2
+                        WHEN nm.IdConcepto IN (:licencia3) THEN 3 END AS tipolicencia
             FROM dbo.Nomina nm
             INNER JOIN dbo.Concepto c ON nm.IdConcepto = c.Id
-            WHERE %s AND nm.ValorDevengado > 0 AND nm.IdConcepto IN (152, 153, 157)
+            WHERE %s AND nm.ValorDevengado > 0 AND nm.IdConcepto IN (:licencia)
             GROUP BY nm.IdConcepto, c.Nombre, c.ConstituyeSalario
             """.formatted(NOMINA_DEL_EMPLEADO);
 
@@ -368,13 +460,13 @@ class CalculadoraNomina2 implements CalculadoraNomina {
                    SUM(x.cooperativas) AS cooperativa, SUM(x.embargo_fiscal) AS embargofiscal, NULL AS plancomplementarios,
                    SUM(x.educacion) AS educacion, NULL AS reintegro, SUM(x.deuda) AS deuda
             FROM (
-                SELECT CASE WHEN nm.IdConcepto IN (77) THEN SUM(nm.ValorDeducido) END AS pension_voluntaria,
-                       CASE WHEN nm.IdConcepto IN (51, 149) THEN SUM(nm.ValorDeducido) END AS rete_fte,
-                       CASE WHEN nm.IdConcepto IN (121) THEN SUM(nm.ValorDeducido) END AS afc,
-                       CASE WHEN nm.IdConcepto IN (135, 189, 52) THEN SUM(nm.ValorDeducido) END AS cooperativas,
-                       CASE WHEN nm.IdConcepto IN (60, 195, 202, 90) THEN SUM(nm.ValorDeducido) END AS embargo_fiscal,
-                       CASE WHEN nm.IdConcepto IN (56, 119) THEN SUM(nm.ValorDeducido) END AS educacion,
-                       CASE WHEN nm.IdConcepto IN (53, 130, 40, 261) THEN SUM(nm.ValorDeducido) END AS deuda
+                SELECT CASE WHEN nm.IdConcepto IN (:deduccion_pensionvoluntaria) THEN SUM(nm.ValorDeducido) END AS pension_voluntaria,
+                       CASE WHEN nm.IdConcepto IN (:deduccion_retencionfuente) THEN SUM(nm.ValorDeducido) END AS rete_fte,
+                       CASE WHEN nm.IdConcepto IN (:deduccion_afc) THEN SUM(nm.ValorDeducido) END AS afc,
+                       CASE WHEN nm.IdConcepto IN (:deduccion_cooperativa) THEN SUM(nm.ValorDeducido) END AS cooperativas,
+                       CASE WHEN nm.IdConcepto IN (:deduccion_embargofiscal) THEN SUM(nm.ValorDeducido) END AS embargo_fiscal,
+                       CASE WHEN nm.IdConcepto IN (:deduccion_educacion) THEN SUM(nm.ValorDeducido) END AS educacion,
+                       CASE WHEN nm.IdConcepto IN (:deduccion_deuda) THEN SUM(nm.ValorDeducido) END AS deuda
                 FROM dbo.Nomina nm
                 INNER JOIN dbo.Concepto c ON nm.IdConcepto = c.Id
                 WHERE %s
@@ -387,8 +479,8 @@ class CalculadoraNomina2 implements CalculadoraNomina {
             """.formatted(DEDUCCIONES_DEL_EMPLEADO, NOMINA_DEL_EMPLEADO);
 
     private static final String FONDO_PENSION = """
-            SELECT 4 AS porcentaje, SUM(nm.ValorDeducido) AS deduccion
-            FROM dbo.Nomina nm WHERE %s AND nm.IdConcepto IN (68)
+            SELECT :porcentajePension AS porcentaje, SUM(nm.ValorDeducido) AS deduccion
+            FROM dbo.Nomina nm WHERE %s AND nm.IdConcepto IN (:pension)
             HAVING COUNT(*) > 0
             """.formatted(DEDUCCIONES_DEL_EMPLEADO);
 
@@ -396,19 +488,19 @@ class CalculadoraNomina2 implements CalculadoraNomina {
             SELECT 'LIBRANZAS' AS descripcion, SUM(nm.ValorDeducido) AS deduccion
             FROM dbo.Nomina nm
             INNER JOIN dbo.Concepto c ON nm.IdConcepto = c.Id
-            WHERE %s AND nm.IdConcepto IN (132, 133)
+            WHERE %s AND nm.IdConcepto IN (:libranza)
             HAVING COUNT(*) > 0
             """.formatted(DEDUCCIONES_DEL_EMPLEADO);
 
     private static final String SALUD = """
-            SELECT 4 AS porcentaje, SUM(nm.ValorDeducido) AS deduccion
-            FROM dbo.Nomina nm WHERE %s AND nm.IdConcepto IN (67)
+            SELECT :porcentajeSalud AS porcentaje, SUM(nm.ValorDeducido) AS deduccion
+            FROM dbo.Nomina nm WHERE %s AND nm.IdConcepto IN (:salud)
             HAVING COUNT(*) > 0
             """.formatted(DEDUCCIONES_DEL_EMPLEADO);
 
     private static final String PAGOS_TERCEROS = """
             SELECT SUM(nm.ValorDeducido) AS pagosterceros
-            FROM dbo.Nomina nm WHERE %s AND nm.IdConcepto IN (218, 212, 107)
+            FROM dbo.Nomina nm WHERE %s AND nm.IdConcepto IN (:terceros)
             HAVING COUNT(*) > 0
             """.formatted(DEDUCCIONES_DEL_EMPLEADO);
 
@@ -417,19 +509,18 @@ class CalculadoraNomina2 implements CalculadoraNomina {
                    SUM(ISNULL(x.deduccion, 0)) AS deduccionsp,
                    CONVERT(DECIMAL(10, 2), SUM(ISNULL(x.porcentajesub, 0))) AS porcentajesub,
                    SUM(ISNULL(x.deduccionsub, 0)) AS deduccionsub
-            FROM (SELECT CASE WHEN nm.IdConcepto = 69 THEN nm.ValorDeducido END AS deduccion,
-                         CASE WHEN nm.IdConcepto = 69 THEN nm.ValorDeducido * 100 / nm.SueldoBase END AS porcentaje,
-                         CASE WHEN nm.IdConcepto = 115 THEN nm.ValorDeducido END AS deduccionsub,
-                         CASE WHEN nm.IdConcepto = 115 THEN nm.ValorDeducido * 100 / nm.SueldoBase END AS porcentajesub
-                  FROM dbo.Nomina nm WHERE %s AND nm.IdConcepto IN (69, 115)) x
+            FROM (SELECT CASE WHEN nm.IdConcepto IN (:solidaridad) THEN nm.ValorDeducido END AS deduccion,
+                         CASE WHEN nm.IdConcepto IN (:solidaridad) THEN nm.ValorDeducido * 100 / nm.SueldoBase END AS porcentaje,
+                         CASE WHEN nm.IdConcepto IN (:subsistencia) THEN nm.ValorDeducido END AS deduccionsub,
+                         CASE WHEN nm.IdConcepto IN (:subsistencia) THEN nm.ValorDeducido * 100 / nm.SueldoBase END AS porcentajesub
+                  FROM dbo.Nomina nm WHERE %s AND (nm.IdConcepto IN (:solidaridad) OR nm.IdConcepto IN (:subsistencia))) x
             HAVING COUNT(*) > 0
             """.formatted(DEDUCCIONES_DEL_EMPLEADO);
 
     private static final String OTRAS_DEDUCCIONES = """
             SELECT SUM(nm.ValorDeducido) AS otradeduccion
             FROM dbo.Nomina nm
-            WHERE %s AND nm.IdConcepto NOT IN (77, 51, 149, 121, 135, 189, 52, 60, 195, 202, 90, 56, 119, 53, 261, 130,
-                                               40, 68, 132, 133, 67, 218, 212, 107, 69, 115)
+            WHERE %s AND nm.IdConcepto NOT IN (:fueraDeOtrasDeducciones)
             HAVING COUNT(*) > 0
             """.formatted(DEDUCCIONES_DEL_EMPLEADO);
 }

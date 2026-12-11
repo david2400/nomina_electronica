@@ -30,8 +30,12 @@ public class ServicioRespuestasDian {
     private static final int LARGO_MENSAJE = 4000;
     private static final Logger log = LoggerFactory.getLogger(ServicioRespuestasDian.class);
 
-    /** enviados: cuántos estaban ENVIADO; aceptados y rechazados: los que cambiaron, en orden de código. */
-    public record Actualizacion(int anio, int mes, int enviados, List<String> aceptados, List<String> rechazados) {
+    /**
+     * enviados: cuántos estaban ENVIADO; aceptados y rechazados: los que cambiaron, en orden de código.
+     * eliminados y eliminacionesRechazadas: respuestas a notas de eliminación (rechazada vuelve a ACEPTADO).
+     */
+    public record Actualizacion(int anio, int mes, int enviados, List<String> aceptados, List<String> rechazados,
+            List<String> eliminados, List<String> eliminacionesRechazadas) {
     }
 
     private final Registros registros;
@@ -72,16 +76,43 @@ public class ServicioRespuestasDian {
                         TipoObservacion.ENVIO, mensaje(r)));
             }
         }
-        if (!aceptados.isEmpty() || !rechazados.isEmpty()) {
+        List<String> eliminados = new ArrayList<>();
+        List<String> eliminacionesRechazadas = new ArrayList<>();
+        for (Enviado e : registros.eliminacionesDelPeriodo(anio, mes)) {
+            Optional<Respuesta> respuesta = respuestas.respuestaEliminacion(anio, mes, e.empleado());
+            if (respuesta.isEmpty()) {
+                continue;
+            }
+            Respuesta r = respuesta.get();
+            if (!registros.marcarEliminacion(e.id(), r.aceptada())) {
+                continue;
+            }
+            if (r.aceptada()) {
+                eliminados.add(e.empleado());
+            } else {
+                eliminacionesRechazadas.add(e.empleado());
+                observaciones.registrar(new NuevaObservacion(solicitudId, anio, mes, e.empleado(), ETAPA,
+                        TipoObservacion.ENVIO, recortar("La DIAN no aceptó la nota de eliminación " + r.codigo()
+                                + "; el documento sigue aceptado. Respuesta: " + campos(r))));
+            }
+        }
+        if (!aceptados.isEmpty() || !rechazados.isEmpty() || !eliminados.isEmpty() || !eliminacionesRechazadas.isEmpty()) {
             log.info("{}-{}: de {} registros enviados, {} aceptados y {} rechazados por la DIAN", anio, mes,
                     enviados.size(), aceptados.size(), rechazados.size());
         }
-        return new Actualizacion(anio, mes, enviados.size(), aceptados, rechazados);
+        return new Actualizacion(anio, mes, enviados.size(), aceptados, rechazados, eliminados, eliminacionesRechazadas);
     }
 
     private static String mensaje(Respuesta r) {
-        String texto = "La DIAN no aceptó el documento " + r.codigo() + ". Respuesta: "
-                + r.campos().entrySet().stream().map(Map.Entry::toString).collect(Collectors.joining(" | "));
+        return recortar("La DIAN no aceptó el documento " + r.codigo() + ". Al corregirlo y volver a generar, el "
+                + "siguiente ENVIO lo reemplaza. Respuesta: " + campos(r));
+    }
+
+    private static String campos(Respuesta r) {
+        return r.campos().entrySet().stream().map(Map.Entry::toString).collect(Collectors.joining(" | "));
+    }
+
+    private static String recortar(String texto) {
         return texto.length() <= LARGO_MENSAJE ? texto : texto.substring(0, LARGO_MENSAJE - 3) + "...";
     }
 }

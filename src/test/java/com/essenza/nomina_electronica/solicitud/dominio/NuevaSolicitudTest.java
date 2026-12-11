@@ -78,4 +78,13 @@ class NuevaSolicitudTest {
         assertThat(NuevaSolicitud.crear(2026, 11, TipoSolicitud.ENVIO, "david", List.of("101", "101")).empleados())
                 .containsExactly("101");
     }
+
+    @Test
+    void eliminacionNecesitaLista() {
+        assertThatThrownBy(() -> NuevaSolicitud.crear(2026, 11, TipoSolicitud.ELIMINACION, "david", List.of()))
+                .isInstanceOf(SolicitudInvalidaException.class)
+                .hasMessageContaining("ELIMINACION necesita la lista");
+        assertThat(NuevaSolicitud.crear(2026, 11, TipoSolicitud.ELIMINACION, "david", List.of("101")).empleados())
+                .containsExactly("101");
+    }
 }

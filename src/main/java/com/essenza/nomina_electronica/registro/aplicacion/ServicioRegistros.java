@@ -58,6 +58,9 @@ class ServicioRegistros implements Registros {
         }
 
         Fila actual = existente.get();
+        if (actual.estado() == EstadoRegistro.ELIMINACION_ENVIADA || actual.estado() == EstadoRegistro.ELIMINADO) {
+            return new ResultadoGuardado(Accion.ELIMINADO, actual.versionVigente(), Map.of());
+        }
         if (actual.huella().equals(huella)) {
             if (!actual.estado().bloqueado() && actual.estado() != estadoNuevo) {
                 repositorio.actualizar(actual.id(), estadoNuevo, actual.versionVigente(), ahora);
@@ -128,6 +131,38 @@ class ServicioRegistros implements Registros {
     @Transactional
     public boolean marcarRechazado(long registroId) {
         return repositorio.marcarRechazado(registroId, LocalDateTime.now(reloj));
+    }
+
+    @Override
+    public List<String> publicadosFuera(int anio, int mes, Collection<String> vigentes) {
+        Set<String> conservar = new HashSet<>(vigentes);
+        return repositorio.delPeriodo(anio, mes).stream()
+                .filter(f -> f.estado().admiteAjuste() && !conservar.contains(f.empleado()))
+                .map(Fila::empleado).sorted().toList();
+    }
+
+    @Override
+    public Optional<RegistroNomina> enviado(int anio, int mes, String empleado) {
+        return repositorio.contenidoEnviado(anio, mes, empleado)
+                .map(c -> new RegistroNomina(anio, mes, empleado, json.readValue(c, TIPO_SECCIONES)));
+    }
+
+    @Override
+    @Transactional
+    public boolean marcarEliminacionEnviada(long registroId) {
+        return repositorio.cambiarEstado(registroId, "ACEPTADO", "ELIMINACION_ENVIADA", LocalDateTime.now(reloj));
+    }
+
+    @Override
+    @Transactional
+    public boolean marcarEliminacion(long registroId, boolean aceptada) {
+        return repositorio.cambiarEstado(registroId, "ELIMINACION_ENVIADA", aceptada ? "ELIMINADO" : "ACEPTADO",
+                LocalDateTime.now(reloj));
+    }
+
+    @Override
+    public List<Enviado> eliminacionesDelPeriodo(int anio, int mes) {
+        return repositorio.eliminacionesDelPeriodo(anio, mes);
     }
 
     @Override
