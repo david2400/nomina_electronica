@@ -172,8 +172,7 @@ class EnvioIntegracionTest extends PruebaConBases {
         assertThat(estado("102")).isEqualTo("RECHAZADO");
         assertThat(jdbc.sql("SELECT CONCAT(etapa, '|', tipo, '|', mensaje) FROM observacion WHERE empleado = '102'")
                 .query(String.class).single())
-                .isEqualTo("respuesta_dian|ENVIO|La DIAN no aceptó el documento 202611102. Al corregirlo y volver a generar, el "
-                        + "siguiente ENVIO lo reemplaza. Respuesta: codigoRespuesta=99");
+                .isEqualTo("respuesta_dian|ENVIO|La DIAN no aceptó el documento 202611102. Respuesta: codigoRespuesta=99");
 
         // Repetirlo no cambia nada ni duplica la observación.
         respuestasDian().andExpect(jsonPath("$.enviados").value(0));
@@ -181,66 +180,6 @@ class EnvioIntegracionTest extends PruebaConBases {
 
         mvc.perform(post("/api/respuestas-dian").param("anio", "2026").param("mes", "13").header("X-Api-Key", CLAVE_API))
                 .andExpect(status().isBadRequest());
-    }
-
-    @Test
-    void unRechazadoCorregidoSeReemplazaEnNominaelConElMismoCodigo() throws Exception {
-        solicitud("ENVIO");
-        nominael.sql("INSERT INTO dbo.nel_respuestaenvio VALUES ('202611101', 99, NULL)").update();
-        respuestasDian().andExpect(jsonPath("$.rechazados[0]").value("101"));
-
-        // Rechazado y sin volver a generar: el ENVIO no lo toca.
-        solicitud("ENVIO");
-        assertThat(versiones("101")).isEqualTo("RECHAZADO v1 enviada 1");
-
-        nomina2().sql("UPDATE dbo.Nomina SET ValorDevengado = 2100000 WHERE IdEmpleado = 101 AND IdConcepto = 1 AND Estado = 'A' AND Mes = 11")
-                .update();
-        solicitud("MASIVA");
-        assertThat(versiones("101")).isEqualTo("LISTO v2 enviada 1");
-        flag(0);
-        long id = solicitud("ENVIO");
-
-        mvc.perform(get("/api/solicitudes/" + id).header("X-Api-Key", CLAVE_API))
-                .andExpect(jsonPath("$.estado").value("TERMINADA"));
-        assertThat(versiones("101")).isEqualTo("ENVIADO v2 enviada 2");
-        assertThat(nominael.sql("SELECT COUNT(*) FROM dbo.nel_respuestaenvio").query(Integer.class).single()).isZero();
-        assertThat(nominael.sql("SELECT COUNT(*) FROM dbo.nel_informaciongeneral WHERE cod_numero_nomina = '202611101'")
-                .query(Integer.class).single()).isEqualTo(1);
-        assertThat(nominael.sql("SELECT CAST(b.sueldotrabajado AS INT) FROM dbo.nel_basico b JOIN dbo.nel_devengados d ON b.cod_devengado = d.cod_devengado WHERE d.cod_numero_nomina = '202611101'")
-                .query(Integer.class).list()).containsExactly(2100000);
-        assertThat(nominael.sql("SELECT tiponotadocumento FROM dbo.nel_cabezadocumento WHERE cod_numero_nomina = '202611101'")
-                .query(Integer.class).list()).hasSize(1).containsNull();
-        assertThat(flagActual()).isEqualTo(1);
-        mvc.perform(get("/api/comparaciones/empleado").param("anio", "2026").param("mes", "11").param("empleado", "101")
-                .header("X-Api-Key", CLAVE_API)).andExpect(jsonPath("$.resultado").value("IGUAL"));
-    }
-
-    @Test
-    void unaNotaDeAjusteRechazadaSeReemplazaComoNotaDeAjuste() throws Exception {
-        solicitud("ENVIO");
-        nominael.sql("INSERT INTO dbo.nel_respuestaenvio VALUES ('202611101', 200, 'CUNE-ORIGINAL')").update();
-        nomina2().sql("UPDATE dbo.Nomina SET ValorDevengado = 2100000 WHERE IdEmpleado = 101 AND IdConcepto = 1 AND Estado = 'A' AND Mes = 11")
-                .update();
-        solicitud("MASIVA");
-        solicitud("ENVIO");
-        assertThat(versiones("101")).isEqualTo("ENVIADO v2 enviada 2");
-
-        nominael.sql("INSERT INTO dbo.nel_respuestaenvio VALUES ('2026111011', 99, NULL)").update();
-        respuestasDian().andExpect(jsonPath("$.rechazados[0]").value("101"));
-        nomina2().sql("UPDATE dbo.Nomina SET ValorDevengado = 2200000 WHERE IdEmpleado = 101 AND IdConcepto = 1 AND Estado = 'A' AND Mes = 11")
-                .update();
-        solicitud("MASIVA");
-        solicitud("ENVIO");
-
-        assertThat(versiones("101")).isEqualTo("ENVIADO v3 enviada 3");
-        assertThat(nominael.sql("SELECT CONCAT(cod_nominaamodificar, '|', cod_numero_nomina, '|', cunepred) FROM dbo.nel_nominaamodificar")
-                .query(String.class).list()).containsExactly("202611101|2026111011|CUNE-ORIGINAL");
-        assertThat(nominael.sql("SELECT cod_numero_nomina FROM dbo.nel_respuestaenvio").query(String.class).list())
-                .containsExactly("202611101");
-        assertThat(nominael.sql("SELECT CAST(b.sueldotrabajado AS INT) FROM dbo.nel_basico b JOIN dbo.nel_devengados d ON b.cod_devengado = d.cod_devengado WHERE d.cod_numero_nomina = '2026111011'")
-                .query(Integer.class).list()).containsExactly(2200000);
-        assertThat(nominael.sql("SELECT CAST(b.sueldotrabajado AS INT) FROM dbo.nel_basico b JOIN dbo.nel_devengados d ON b.cod_devengado = d.cod_devengado WHERE d.cod_numero_nomina = '202611101'")
-                .query(Integer.class).list()).containsExactly(2000000);
     }
 
     @Test

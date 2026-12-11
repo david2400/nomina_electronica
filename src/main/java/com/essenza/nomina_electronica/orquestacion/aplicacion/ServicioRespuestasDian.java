@@ -80,8 +80,7 @@ public class ServicioRespuestasDian {
     }
 
     private static String mensaje(Respuesta r) {
-        String texto = "La DIAN no aceptó el documento " + r.codigo() + ". Al corregirlo y volver a generar, el "
-                + "siguiente ENVIO lo reemplaza. Respuesta: "
+        String texto = "La DIAN no aceptó el documento " + r.codigo() + ". Respuesta: "
                 + r.campos().entrySet().stream().map(Map.Entry::toString).collect(Collectors.joining(" | "));
         return texto.length() <= LARGO_MENSAJE ? texto : texto.substring(0, LARGO_MENSAJE - 3) + "...";
     }

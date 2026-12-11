@@ -31,7 +31,6 @@ import com.essenza.nomina_electronica.validacion.RevisionRegistros;
  *   <li>Revisa las respuestas de la DIAN: 200 pasa a ACEPTADO; otro código, a RECHAZADO con observación.</li>
  *   <li>Publica en NOMINAEL cada registro LISTO, completo o nada, y lo marca ENVIADO. Si el documento ya
  *       estaba igual (un envío anterior que se cortó), solo lo marca; si estaba distinto, no lo toca y lo anota.</li>
- *   <li>Los rechazados por la DIAN que se volvieron a generar reemplazan su documento en NOMINAEL (mismo código).</li>
  *   <li>Los registros ya enviados que cambiaron van como nota de ajuste de reemplazo, si la DIAN ya aceptó
  *       el documento anterior.</li>
  *   <li>Al final, si publicó algo, activa el conector (flag en 1) para que la tarea programada envíe a Dispapeles.</li>
@@ -113,9 +112,6 @@ class OrquestadorEnvio {
         if (r.estado() != EstadoRegistro.LISTO) {
             return anotar(s, empleado, "El registro está " + r.estado() + "; solo se envían registros LISTO.");
         }
-        if (r.versionEnviada() != null) {
-            return reenviarRechazado(s, empleado, r);
-        }
         Publicacion p;
         try {
             p = publicacion.publicar(r.contenido());
@@ -136,35 +132,6 @@ class OrquestadorEnvio {
         }
         return new Resultado(true, false, p.resultado() == PublicacionNominael.Resultado.YA_ESTABA_IGUAL
                 ? "Ya estaba en NOMINAEL igual; quedó marcado como enviado." : null);
-    }
-
-    /** Un registro que la DIAN rechazó y se volvió a generar: reemplaza el documento en NOMINAEL con el mismo código. */
-    private Resultado reenviarRechazado(SolicitudEnProceso s, String empleado, RegistroVigente r) {
-        Publicacion p;
-        try {
-            p = publicacion.reemplazarRechazado(r.contenido());
-        } catch (DataAccessException e) {
-            throw e;
-        } catch (RuntimeException e) {
-            log.error("No se pudo reenviar el rechazado del empleado {} en la solicitud {}", empleado, s.id(), e);
-            return anotar(s, empleado, "No se pudo reenviar el documento rechazado: " + e.getMessage());
-        }
-        switch (p.resultado()) {
-            case NO_ESTA_RECHAZADO -> {
-                return anotar(s, empleado, "El registro ya se había enviado y el documento en NOMINAEL no tiene "
-                        + "respuesta de rechazo (sin respuesta o aceptado); no se reemplazó.");
-            }
-            case SIN_RESPUESTA_ACEPTADA -> {
-                return anotar(s, empleado, "No se pudo reenviar la nota de ajuste rechazada: el documento original "
-                        + "no tiene respuesta 200 con CUNE.");
-            }
-            default -> {
-            }
-        }
-        if (!registros.marcarEnviado(r.id(), r.version())) {
-            return anotar(s, empleado, "Se reemplazó en NOMINAEL, pero el registro cambió mientras se enviaba; revisarlo.");
-        }
-        return new Resultado(true, false, "Reenviado después del rechazo de la DIAN, con la versión " + r.version() + ".");
     }
 
     /** Nota de ajuste de reemplazo con la versión vigente de un registro ya enviado. */

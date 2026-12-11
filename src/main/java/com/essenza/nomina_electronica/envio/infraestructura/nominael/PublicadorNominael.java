@@ -84,84 +84,31 @@ class PublicadorNominael implements PublicacionNominael {
         String ajuste = original + REEMPLAZO;
         RegistroNomina nota = conCodigo(registro, ajuste);
         return transaccion.execute(estado -> {
+            Optional<String> cune = nominael.sql("""
+                    SELECT TOP (1) cune FROM dbo.nel_respuestaenvio
+                    WHERE cod_numero_nomina = :codigo AND codigoRespuesta = 200
+                    """).param("codigo", original).query(String.class).optional();
+            if (cune.isEmpty()) {
+                return new Publicacion(Resultado.SIN_RESPUESTA_ACEPTADA, Map.of());
+            }
             Optional<Publicacion> existente = existente(nota, ajuste);
             if (existente.isPresent()) {
                 return existente.get();
             }
-            return insertarAjuste(nota, original, ajuste);
-        });
-    }
-
-    @Override
-    public Publicacion reemplazarRechazado(RegistroNomina registro) {
-        validarColumnas(registro);
-        String original = codigo(registro);
-        String ajuste = original + REEMPLAZO;
-        return transaccion.execute(estado -> {
-            boolean esAjuste = nominael.sql("""
-                    SELECT COUNT(*) FROM dbo.nel_nominaamodificar WITH (UPDLOCK, HOLDLOCK)
-                    WHERE cod_nominaamodificar = :original AND cod_numero_nomina = :ajuste
-                    """).param("original", original).param("ajuste", ajuste).query(Integer.class).single() > 0;
-            String codigo = esAjuste ? ajuste : original;
-            List<Integer> respuestas = nominael.sql("""
-                    SELECT codigoRespuesta FROM dbo.nel_respuestaenvio WITH (UPDLOCK, HOLDLOCK)
+            insertar(nota, REEMPLAZO);
+            String numero = nominael.sql("""
+                    SELECT CAST(prefijo AS VARCHAR) + CAST(consecutivo AS VARCHAR) FROM dbo.nel_numerosecuenciaxml
                     WHERE cod_numero_nomina = :codigo
-                    """).param("codigo", codigo).query((rs, n) -> (Integer) rs.getObject(1, Integer.class)).list();
-            if (respuestas.isEmpty() || respuestas.contains(200)) {
-                return new Publicacion(Resultado.NO_ESTA_RECHAZADO, Map.of());
-            }
-            borrar(codigo);
-            if (!esAjuste) {
-                insertar(registro, ORIGINAL);
-                return new Publicacion(Resultado.PUBLICADO, Map.of());
-            }
-            nominael.sql("DELETE FROM dbo.nel_nominaamodificar WHERE cod_nominaamodificar = :original AND cod_numero_nomina = :ajuste")
-                    .param("original", original).param("ajuste", ajuste).update();
-            Publicacion p = insertarAjuste(conCodigo(registro, ajuste), original, ajuste);
-            if (p.resultado() != Resultado.PUBLICADO) {
-                estado.setRollbackOnly();
-            }
-            return p;
+                    """).param("codigo", original).query(String.class).optional().orElse(null);
+            Map<String, Object> modificar = new LinkedHashMap<>();
+            modificar.put("cod_nominaamodificar", original);
+            modificar.put("cod_numero_nomina", ajuste);
+            modificar.put("numeropred", numero);
+            modificar.put("cunepred", cune.get());
+            modificar.put("fechagenpred", FECHA.format(LocalDateTime.now(reloj)));
+            insertar("nel_nominaamodificar", modificar, null);
+            return new Publicacion(Resultado.PUBLICADO, Map.of());
         });
-    }
-
-    /** Nota de reemplazo con nel_nominaamodificar; necesita el CUNE del original (respuesta 200). */
-    private Publicacion insertarAjuste(RegistroNomina nota, String original, String ajuste) {
-        Optional<String> cune = nominael.sql("""
-                SELECT TOP (1) cune FROM dbo.nel_respuestaenvio
-                WHERE cod_numero_nomina = :codigo AND codigoRespuesta = 200
-                """).param("codigo", original).query(String.class).optional();
-        if (cune.isEmpty()) {
-            return new Publicacion(Resultado.SIN_RESPUESTA_ACEPTADA, Map.of());
-        }
-        insertar(nota, REEMPLAZO);
-        String numero = nominael.sql("""
-                SELECT CAST(prefijo AS VARCHAR) + CAST(consecutivo AS VARCHAR) FROM dbo.nel_numerosecuenciaxml
-                WHERE cod_numero_nomina = :codigo
-                """).param("codigo", original).query(String.class).optional().orElse(null);
-        Map<String, Object> modificar = new LinkedHashMap<>();
-        modificar.put("cod_nominaamodificar", original);
-        modificar.put("cod_numero_nomina", ajuste);
-        modificar.put("numeropred", numero);
-        modificar.put("cunepred", cune.get());
-        modificar.put("fechagenpred", FECHA.format(LocalDateTime.now(reloj)));
-        insertar("nel_nominaamodificar", modificar, null);
-        return new Publicacion(Resultado.PUBLICADO, Map.of());
-    }
-
-    /** Borra un documento de todas las tablas nel_* (hijas primero) y su respuesta. */
-    private void borrar(String codigo) {
-        List<Seccion> secciones = new ArrayList<>(EsquemaNominael.SECCIONES);
-        java.util.Collections.reverse(secciones);
-        for (Seccion s : secciones) {
-            String filtro = switch (s.padre()) {
-                case NINGUNO -> "cod_numero_nomina = :codigo";
-                case DEVENGADO -> "cod_devengado IN (SELECT cod_devengado FROM dbo.nel_devengados WHERE cod_numero_nomina = :codigo)";
-                case DEDUCCION -> "cod_deduccion IN (SELECT cod_deduccion FROM dbo.nel_deducciones WHERE cod_numero_nomina = :codigo)";
-            };
-            nominael.sql("DELETE FROM dbo.[" + s.tabla() + "] WHERE " + filtro).param("codigo", codigo).update();
-        }
-        nominael.sql("DELETE FROM dbo.nel_respuestaenvio WHERE cod_numero_nomina = :codigo").param("codigo", codigo).update();
     }
 
     /** Si ya hay un documento con ese código, lo compara; vacío si no existe. Bloquea el código hasta el commit. */

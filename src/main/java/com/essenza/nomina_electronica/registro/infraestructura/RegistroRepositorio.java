@@ -151,9 +151,9 @@ public class RegistroRepositorio {
                 .query((rs, n) -> new Registros.Enviado(rs.getLong("id"), rs.getString("empleado"))).list();
     }
 
-    /** Elimina un registro y sus versiones solo si nunca se publicó en NOMINAEL. */
+    /** Elimina un registro y sus versiones solo si no está enviado ni aceptado. */
     public boolean eliminarSiNoEnviado(long registroId) {
-        return jdbc.sql("DELETE FROM registro WHERE id = :id AND estado NOT IN ('ENVIADO', 'ACEPTADO') AND version_enviada IS NULL")
+        return jdbc.sql("DELETE FROM registro WHERE id = :id AND estado NOT IN ('ENVIADO', 'ACEPTADO')")
                 .param("id", registroId).update() == 1;
     }
 }

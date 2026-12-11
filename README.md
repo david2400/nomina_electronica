@@ -115,13 +115,6 @@ respuesta completa queda en una observación (etapa `respuesta_dian`). Sin respu
 lee NOMINAEL y devuelve cuántos estaban enviados y cuáles se aceptaron o rechazaron. Cada `ENVIO` también lo
 hace al empezar.
 
-Reenvío de un rechazado: al volver a generar, el registro `RECHAZADO` pasa a `LISTO` (o `CON_OBSERVACIONES`)
-con la versión corregida. El siguiente `ENVIO` borra de NOMINAEL, en una sola transacción, el documento
-rechazado (las tablas `nel_*` y su fila en `nel_respuestaenvio`, que ya quedó en observaciones) y lo vuelve a
-insertar con el mismo código. Si lo rechazado era la nota de ajuste, se reinserta como nota de ajuste. Nunca
-reemplaza un documento sin respuesta o con respuesta 200. Un registro que ya se publicó no se elimina aunque
-el empleado deje de aplicar en el periodo.
-
 Ejemplo del cuerpo para 8 empleados:
 
     {"anio": 2026, "mes": 11, "tipo": "INDIVIDUAL", "solicitante": "david",

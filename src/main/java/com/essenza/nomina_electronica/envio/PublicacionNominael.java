@@ -18,12 +18,7 @@ public interface PublicacionNominael {
          * Nota de ajuste: el documento anterior no tiene respuesta 200 en nel_respuestaenvio (sin CUNE),
          * así que todavía no se puede reemplazar.
          */
-        SIN_RESPUESTA_ACEPTADA,
-        /**
-         * Reemplazo de un rechazado: el último documento publicado no tiene respuesta de rechazo (no ha
-         * respondido la DIAN, o lo aceptó), así que no se toca.
-         */
-        NO_ESTA_RECHAZADO
+        SIN_RESPUESTA_ACEPTADA
     }
 
     /** diferencias: tabla → qué cambia frente a lo que ya estaba (solo con YA_ESTABA_DIFERENTE). */
@@ -44,12 +39,4 @@ public interface PublicacionNominael {
      * tenga respuesta 200 de la DIAN.
      */
     Publicacion publicarAjuste(RegistroNomina registro);
-
-    /**
-     * Reenvío de un documento que la DIAN rechazó, ya corregido: en una sola transacción borra de NOMINAEL
-     * el último documento publicado (las tablas nel_* y su respuesta en nel_respuestaenvio) y lo vuelve a
-     * insertar con el mismo código. Si ese documento era la nota de ajuste, se reinserta como nota de ajuste.
-     * Solo lo hace si ese documento tiene respuesta y ninguna es 200.
-     */
-    Publicacion reemplazarRechazado(RegistroNomina registro);
 }
