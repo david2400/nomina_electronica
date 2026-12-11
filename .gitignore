@@ -34,5 +34,6 @@ build/
 
 ### Credenciales locales ###
 application-local.yaml
+config/local-secrets.properties
 *.env
 !*.env.example

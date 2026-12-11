@@ -1,9 +1,0 @@
-# Desarrollo local. Las credenciales van en variables de entorno o en application-local.yaml (no se sube a Git).
-spring:
-  config:
-    import: optional:application-local.yaml
-  jpa:
-    show-sql: true
-logging:
-  level:
-    com.essenza.nomina_electronica: DEBUG
